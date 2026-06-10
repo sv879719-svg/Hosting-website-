@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Sandbox Hosting</title>
+<style>
+  :root { --bg:#0f1117; --card:#181b24; --line:#262a36; --txt:#e6e8ee; --mut:#9aa3b2; --acc:#4f8cff; --ok:#2ecc71; --warn:#f1c40f; --err:#ff5c5c; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--txt); }
+  header { padding:24px 20px; border-bottom:1px solid var(--line); }
+  h1 { margin:0; font-size:20px; }
+  .sub { color:var(--mut); font-size:13px; margin-top:4px; }
+  main { max-width:920px; margin:0 auto; padding:20px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:18px; margin-bottom:18px; }
+  label { display:block; font-size:13px; color:var(--mut); margin-bottom:6px; }
+  input[type=text], input[type=file] { width:100%; padding:10px; background:#0f1117; border:1px solid var(--line); border-radius:8px; color:var(--txt); margin-bottom:12px; }
+  button { background:var(--acc); color:#fff; border:0; padding:10px 16px; border-radius:8px; cursor:pointer; font-size:14px; }
+  button.ghost { background:transparent; border:1px solid var(--line); color:var(--txt); }
+  button:disabled { opacity:.5; cursor:not-allowed; }
+  .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  table { width:100%; border-collapse:collapse; }
+  th, td { text-align:left; padding:10px 8px; border-bottom:1px solid var(--line); font-size:14px; vertical-align:middle; }
+  th { color:var(--mut); font-weight:600; font-size:12px; text-transform:uppercase; letter-spacing:.04em; }
+  .pill { font-size:12px; padding:3px 9px; border-radius:999px; border:1px solid var(--line); }
+  .running { color:var(--ok); border-color:var(--ok); }
+  .failed, .exited { color:var(--err); border-color:var(--err); }
+  .building, .pending { color:var(--warn); border-color:var(--warn); }
+  .stopped { color:var(--mut); }
+  a { color:var(--acc); }
+  .note { font-size:12px; color:var(--mut); line-height:1.5; }
+  .logs { background:#0a0c11; border:1px solid var(--line); border-radius:8px; padding:12px; font-family:ui-monospace,Menlo,monospace; font-size:12px; white-space:pre-wrap; max-height:320px; overflow:auto; }
+  #msg { font-size:13px; min-height:18px; margin-top:8px; }
+  .ok { color:var(--ok); } .err { color:var(--err); }
+  .badge { font-size:11px; padding:2px 8px; border-radius:999px; background:#13351f; color:var(--ok); border:1px solid #1e5b34; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Sandbox Hosting <span id="egress" class="badge" style="display:none">egress blocked</span></h1>
+  <div class="sub">Upload a <b>.zip</b> with a Python or Node app. It runs inside an isolated Docker sandbox.</div>
+</header>
+<main>
+  <div class="card">
+    <label>App name (optional)</label>
+    <input type="text" id="name" placeholder="my-app" />
+    <label>Project .zip (Node: index.js/package.json &middot; Python: main.py/app.py/requirements.txt)</label>
+    <input type="file" id="file" accept=".zip" />
+    <div class="row">
+      <button id="deployBtn">Deploy</button>
+      <button class="ghost" id="refreshBtn">Refresh</button>
+    </div>
+    <div id="msg"></div>
+    <p class="note">Your app must listen on the port given by the <code>PORT</code> environment variable. Open it at <code>/d/&lt;id&gt;/</code>. Each app is non-root, has CPU/RAM/PID limits, a read-only filesystem, no outbound network, and is stopped automatically after a time limit.</p>
+  </div>
+
+  <div class="card">
+    <div class="row" style="justify-content:space-between">
+      <b>Deployments</b>
+    </div>
+    <table>
+      <thead><tr><th>Name</th><th>Runtime</th><th>Status</th><th>Open</th><th>Actions</th></tr></thead>
+      <tbody id="rows"><tr><td colspan="5" class="note">Loading…</td></tr></tbody>
+    </table>
+  </div>
+
+  <div class="card" id="logCard" style="display:none">
+    <div class="row" style="justify-content:space-between">
+      <b>Logs &mdash; <span id="logName"></span></b>
+      <button class="ghost" id="closeLogs">Close</button>
+    </div>
+    <div class="logs" id="logBox"></div>
+  </div>
+</main>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const msg = $("#msg");
+
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.detail || ("HTTP " + r.status));
+  return data;
+}
+
+function statusClass(s){ return s; }
+
+async function load() {
+  try {
+    const h = await api("/healthz");
+    $("#egress").style.display = h.egress_blocked ? "inline-block" : "none";
+  } catch {}
+  try {
+    const { deployments } = await api("/api/deployments");
+    const rows = $("#rows");
+    if (!deployments.length) { rows.innerHTML = '<tr><td colspan="5" class="note">No deployments yet.</td></tr>'; return; }
+    rows.innerHTML = deployments.map(d => `
+      <tr>
+        <td>${escapeHtml(d.name)}<div class="note">${d.id}</div></td>
+        <td>${d.runtime}</td>
+        <td><span class="pill ${statusClass(d.status)}">${d.status}</span>${d.message ? `<div class="note">${escapeHtml(d.message)}</div>`:""}</td>
+        <td>${d.url ? `<a href="${d.url}" target="_blank">open ↗</a>` : "—"}</td>
+        <td class="row">
+          <button class="ghost" onclick="showLogs('${d.id}','${escapeHtml(d.name)}')">Logs</button>
+          <button class="ghost" onclick="stop('${d.id}')">Stop</button>
+          <button class="ghost" onclick="del('${d.id}')">Delete</button>
+        </td>
+      </tr>`).join("");
+  } catch (e) { $("#rows").innerHTML = `<tr><td colspan="5" class="err">${escapeHtml(e.message)}</td></tr>`; }
+}
+
+function escapeHtml(s){ return (s||"").replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+$("#deployBtn").onclick = async () => {
+  const f = $("#file").files[0];
+  if (!f) { msg.className="err"; msg.textContent = "Choose a .zip file first."; return; }
+  const fd = new FormData();
+  fd.append("file", f);
+  fd.append("name", $("#name").value);
+  $("#deployBtn").disabled = true;
+  msg.className=""; msg.textContent = "Uploading & building… this can take a moment.";
+  try {
+    const d = await api("/api/deploy", { method:"POST", body: fd });
+    msg.className="ok"; msg.textContent = `Deployed "${d.name}" (${d.runtime}) — status: ${d.status}.`;
+    await load();
+  } catch (e) { msg.className="err"; msg.textContent = e.message; }
+  finally { $("#deployBtn").disabled = false; }
+};
+
+$("#refreshBtn").onclick = load;
+$("#closeLogs").onclick = () => $("#logCard").style.display = "none";
+
+window.showLogs = async (id, name) => {
+  $("#logCard").style.display = "block";
+  $("#logName").textContent = name;
+  $("#logBox").textContent = "Loading…";
+  try { const { logs } = await api(`/api/deployments/${id}/logs`); $("#logBox").textContent = logs || "(no output yet)"; }
+  catch (e) { $("#logBox").textContent = e.message; }
+};
+window.stop = async (id) => { try { await api(`/api/deployments/${id}/stop`, {method:"POST"}); load(); } catch(e){ alert(e.message);} };
+window.del = async (id) => { if(!confirm("Delete this deployment?")) return; try { await api(`/api/deployments/${id}/delete`, {method:"POST"}); load(); } catch(e){ alert(e.message);} };
+
+load();
+setInterval(load, 5000);
+</script>
+</body>
+</html>

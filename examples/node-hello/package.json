@@ -1,0 +1,9 @@
+{
+  "name": "node-hello",
+  "version": "1.0.0",
+  "description": "Minimal sandbox demo app",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  }
+}
