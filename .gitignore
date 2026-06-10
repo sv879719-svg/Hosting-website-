@@ -1,0 +1,14 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+
+# Node
+node_modules/
+
+# Local sandbox runtime data (uploaded user apps, never commit)
+.sandbox_deploy_data/
+*.zip
